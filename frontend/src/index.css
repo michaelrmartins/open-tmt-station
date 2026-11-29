@@ -102,11 +102,6 @@
      (backdrop-filter was re-run on every visible card whenever anything animated). */
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02)),
-    linear-gradient(rgba(19, 45, 80, 0.7), rgba(19, 45, 80, 0.7)),
-    linear-gradient(180deg, rgba(236, 243, 249, 0.42) 0%, rgba(232, 239, 245, 0.5) 50%, rgba(228, 236, 238, 0.58) 100%),
-    url('/images/backdrop-blur.jpg') center 40% / cover;
-  background-attachment: scroll, scroll, fixed, fixed;
-  background-color: #2c4a66;
   /* Text that has no colour class inherits from here (otherwise it would inherit the dark body colour) */
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.22);
