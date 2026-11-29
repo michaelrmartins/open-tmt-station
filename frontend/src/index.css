@@ -213,38 +213,50 @@
   opacity: 0.35;
 }
 
-/* Moving dashes on active power-flow connectors */
-@keyframes flow {
-  to {
-    background-position: 24px 0;
-  }
-}
-@keyframes flow-y {
-  to {
-    background-position: 0 24px;
-  }
-}
+/* Power-flow connectors.
+   Every continuous animation here uses transform/opacity only: the compositor moves the
+   pixels on the GPU without repainting (animating background-position, left/top or
+   box-shadow repaints the area every frame, and under the glass blur that gets expensive). */
 .flow-h,
 .flow-v {
   position: relative;
   border-radius: 9999px;
   background-color: rgba(20, 50, 90, 0.07);
 }
-.flow-h.is-active {
+.flow-h {
+  container-type: inline-size; /* lets the dots travel 100cqw = the connector length */
+}
+.flow-v {
+  container-type: size;
+}
+
+/* Dashes: a striped strip, longer than the connector, sliding inside a clipped track */
+.flow-dash {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.flow-dash::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -24px;
   background-image: linear-gradient(90deg, currentColor 50%, transparent 50%);
   background-size: 12px 100%;
-  animation: flow 1.1s linear infinite;
+  will-change: transform;
+  animation: flow-dash-x 1.1s linear infinite;
 }
-.flow-h.is-active.is-reverse {
-  animation-direction: reverse;
-}
-.flow-v.is-active {
+.flow-v .flow-dash::before {
+  inset: -24px 0 0 0;
   background-image: linear-gradient(180deg, currentColor 50%, transparent 50%);
   background-size: 100% 12px;
-  animation: flow-y 1.1s linear infinite;
+  animation-name: flow-dash-y;
 }
-.flow-v.is-active.is-reverse {
-  animation-direction: reverse;
+@keyframes flow-dash-x {
+  to { transform: translateX(24px); }
+}
+@keyframes flow-dash-y {
+  to { transform: translateY(24px); }
 }
 
 /* Glowing dots travelling along active connectors, faster than the dashes */
@@ -254,14 +266,15 @@
   left: 0;
   width: 6px;
   height: 6px;
+  margin: -3px 0 0 -3px;
   border-radius: 9999px;
   background: #ffffff;
   box-shadow:
     0 0 6px 2px currentColor,
     0 0 2px 1px #ffffff;
-  transform: translate(-50%, -50%);
   opacity: 0;
-  animation: flow-dot-h 1.5s linear infinite;
+  will-change: transform, opacity;
+  animation: flow-dot-x 1.5s linear infinite;
 }
 .flow-dot + .flow-dot {
   animation-delay: 0.75s;
@@ -269,55 +282,51 @@
 .flow-v .flow-dot {
   top: 0;
   left: 50%;
-  animation: flow-dot-v 1s linear infinite;
+  animation-name: flow-dot-y;
+  animation-duration: 1s;
 }
 .flow-v .flow-dot + .flow-dot {
   animation-delay: 0.5s;
 }
-.is-reverse .flow-dot {
+.is-reverse .flow-dot,
+.is-reverse .flow-dash::before {
   animation-direction: reverse;
 }
-@keyframes flow-dot-h {
-  0% { left: 0; opacity: 0; }
+@keyframes flow-dot-x {
+  0% { transform: translateX(0); opacity: 0; }
   12% { opacity: 1; }
   88% { opacity: 1; }
-  100% { left: 100%; opacity: 0; }
+  100% { transform: translateX(100cqw); opacity: 0; }
 }
-@keyframes flow-dot-v {
-  0% { top: 0; opacity: 0; }
+@keyframes flow-dot-y {
+  0% { transform: translateY(0); opacity: 0; }
   15% { opacity: 1; }
   85% { opacity: 1; }
-  100% { top: 100%; opacity: 0; }
+  100% { transform: translateY(100cqh); opacity: 0; }
+}
+/* Card scrolled out of view: stop the flow animations */
+.flow-paused .flow-dash::before,
+.flow-paused .flow-dot {
+  animation-play-state: paused;
 }
 
-@keyframes pulse-soft {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 currentColor;
-  }
-  50% {
-    box-shadow: 0 0 0 4px transparent;
-  }
-}
+/* "Live" badge: a ring that grows and fades (transform/opacity, no repaint) */
 .live-dot {
-  animation: pulse-soft 2.4s ease-in-out infinite;
+  position: relative;
 }
-
-@keyframes halo {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.15;
-    transform: scale(1.8);
-  }
+.live-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  will-change: transform, opacity;
+  animation: live-ring 2.4s ease-out infinite;
 }
-.halo {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: halo 2.6s ease-in-out infinite;
+@keyframes live-ring {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%,
+  100% { transform: scale(2.6); opacity: 0; }
 }
 
 /* Deep sleep badge: little "zZZ" floating up */
@@ -377,10 +386,8 @@
   .zzz span:nth-child(3) {
     transform: translate(10px, -8px);
   }
-  .flow-h.is-active,
-  .flow-v.is-active,
-  .live-dot,
-  .halo {
+  .flow-dash::before,
+  .live-dot::after {
     animation: none;
   }
 }
