@@ -96,13 +96,19 @@
 /* Cards: the same tinted frosted glass as the banner panels, with white text.
    The colour tokens are redefined inside, so every card adapts automatically. */
 .glass {
+  /* "Frosted glass" without backdrop-filter: the page backdrop is a fixed photo, so its blurred
+     version is pre-rendered once (backdrop-blur.jpg) and painted behind the card, fixed to the
+     viewport exactly like the real backdrop. Same look, but no blur is recomputed per frame
+     (backdrop-filter was re-run on every visible card whenever anything animated). */
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02)),
-    rgba(19, 45, 80, 0.7);
+    linear-gradient(rgba(19, 45, 80, 0.7), rgba(19, 45, 80, 0.7)),
+    linear-gradient(180deg, rgba(236, 243, 249, 0.42) 0%, rgba(232, 239, 245, 0.5) 50%, rgba(228, 236, 238, 0.58) 100%),
+    url('/images/backdrop-blur.jpg') center 40% / cover;
+  background-attachment: scroll, scroll, fixed, fixed;
+  background-color: #2c4a66;
   /* Text that has no colour class inherits from here (otherwise it would inherit the dark body colour) */
   color: #ffffff;
-  -webkit-backdrop-filter: saturate(120%) blur(24px);
-  backdrop-filter: saturate(120%) blur(24px);
   border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
     0 20px 44px -22px rgba(6, 24, 50, 0.6),
@@ -150,8 +156,7 @@
 @media (max-width: 1023px) {
   .glass {
     background: linear-gradient(160deg, #5c86b0 0%, #426c97 100%);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    background-attachment: scroll;
   }
 }
 
@@ -184,9 +189,18 @@
 }
 
 .glass-bar {
-  background: rgba(246, 249, 252, 0.55);
-  -webkit-backdrop-filter: saturate(170%) blur(20px);
-  backdrop-filter: saturate(170%) blur(20px);
+  /* Same pre-blurred technique as the cards (no backdrop-filter in the sticky header) */
+  background:
+    linear-gradient(rgba(246, 249, 252, 0.55), rgba(246, 249, 252, 0.55)),
+    linear-gradient(180deg, rgba(236, 243, 249, 0.42) 0%, rgba(232, 239, 245, 0.5) 50%, rgba(228, 236, 238, 0.58) 100%),
+    url('/images/backdrop-blur.jpg') center 40% / cover;
+  background-attachment: scroll, fixed, fixed;
+  background-color: #eef4f9;
+}
+@media (max-width: 1023px) {
+  .glass-bar {
+    background: rgba(246, 249, 252, 0.9);
+  }
 }
 
 /* Icon chip: white glass with a soft tint */
@@ -321,7 +335,7 @@
   border-radius: inherit;
   background: currentColor;
   will-change: transform, opacity;
-  animation: live-ring 2.4s ease-out infinite;
+  animation: live-ring 2.4s ease-out 3; /* restarted on each new reading (see StatusBadge) */
 }
 @keyframes live-ring {
   0% { transform: scale(1); opacity: 0.55; }
@@ -344,8 +358,13 @@
   left: 0;
   bottom: 0;
   font-size: 8px;
-  opacity: 0;
-  animation: zzz 2.7s ease-in-out infinite;
+  animation: zzz 2.7s ease-in-out 4;
+}
+.zzz span:nth-child(2) {
+  transform: translate(5px, -4px);
+}
+.zzz span:nth-child(3) {
+  transform: translate(10px, -8px);
 }
 .zzz span:nth-child(2) {
   font-size: 10px;
