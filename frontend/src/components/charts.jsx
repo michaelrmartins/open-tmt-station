@@ -6,13 +6,13 @@
 
 import { useEffect, useMemo, useRef } from 'react';
 import * as echarts from 'echarts/core';
-import { BarChart, EffectScatterChart, LineChart, ScatterChart } from 'echarts/charts';
+import { BarChart, LineChart, ScatterChart } from 'echarts/charts';
 import { DataZoomComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { TONES } from '../lib/labels.js';
 import { fmtDateTime, fmtNum, fmtTime } from '../lib/format.js';
 
-echarts.use([LineChart, BarChart, ScatterChart, EffectScatterChart, GridComponent, LegendComponent, TooltipComponent, MarkAreaComponent, MarkLineComponent, DataZoomComponent, CanvasRenderer]);
+echarts.use([LineChart, BarChart, ScatterChart, GridComponent, LegendComponent, TooltipComponent, MarkAreaComponent, MarkLineComponent, DataZoomComponent, CanvasRenderer]);
 
 // ---------------------------------------------------------------------------
 // Colour tokens
@@ -88,12 +88,7 @@ export function EChart({ option, height, className = '', ariaLabel }) {
   useEffect(() => {
     if (!chart.current || !option) return;
     const resolved = resolveTokens(option, ref.current);
-    if (reducedMotion()) {
-      resolved.animation = false;
-      (resolved.series || []).forEach((s) => {
-        if (s.type === 'effectScatter') s.showEffectOn = 'emphasis';
-      });
-    }
+    if (reducedMotion()) resolved.animation = false;
     // Merge (not replace): new data animates from the previous state and user zoom is kept
     chart.current.setOption(resolved, { replaceMerge: ['series'] });
   }, [option]);
@@ -137,15 +132,17 @@ const areaGradient = (lineVar, top = 0.4) => ({
   ],
 });
 
-/** Glowing, pulsing marker on the latest point. */
+/**
+ * Glowing marker on the latest point. Static on purpose: a continuous ripple (effectScatter)
+ * makes ECharts redraw the whole canvas every frame, which kept the GPU busy all the time.
+ */
 const lastPoint = (data, lineVar, size = 7, name) => ({
-  type: 'effectScatter',
+  type: 'scatter',
   name,
   data: data.length ? [data[data.length - 1]] : [],
   symbolSize: size,
   z: 5,
-  rippleEffect: { scale: 2.8, brushType: 'stroke', period: 3.2 },
-  itemStyle: { color: '#ffffff', borderColor: lineVar, borderWidth: 2, shadowBlur: 8, shadowColor: lineVar },
+  itemStyle: { color: '#ffffff', borderColor: lineVar, borderWidth: 2, shadowBlur: 10, shadowColor: lineVar },
   tooltip: { show: false },
   silent: true,
 });

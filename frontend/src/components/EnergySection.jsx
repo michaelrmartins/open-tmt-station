@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, CircuitBoard, Clock, Cpu, Hourglass, Plug, PlugZap, Sun, TrendingDown, TrendingUp, Zap } from 'lucide-react';
 import { ScaleBar } from './charts.jsx';
 import { Card, CardHeader, Divider, IconChip, Pill, Skeleton, Stat, TrendPill, ICON_STROKE } from './ui.jsx';
@@ -89,10 +89,11 @@ function BatteryCard({ battery }) {
 // ---------------------------------------------------------------------------
 // Power flow: source -> CN3065 -> ESP32, battery attached to the charger
 // ---------------------------------------------------------------------------
-/** Two glowing dots running along a connector (direction follows the connector's is-reverse). */
+/** Sliding dashes and two glowing dots along an active connector (direction follows is-reverse). */
 function FlowDots() {
   return (
     <>
+      <span className="flow-dash" aria-hidden="true" />
       <span className="flow-dot" aria-hidden="true" />
       <span className="flow-dot" aria-hidden="true" />
     </>
@@ -110,6 +111,16 @@ function FlowNode({ icon, tone, title, value, dim }) {
 }
 
 function PowerFlowCard({ snapshot }) {
+  // Pause the flow animations while the card is off screen
+  const cardRef = useRef(null);
+  const [onScreen, setOnScreen] = useState(true);
+  const ready = snapshot != null;
+  useEffect(() => {
+    if (!ready || !cardRef.current || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(([e]) => setOnScreen(e.isIntersecting));
+    io.observe(cardRef.current);
+    return () => io.disconnect();
+  }, [ready]);
   if (!snapshot) return <Card><Skeleton className="h-64" /></Card>;
   const { flow, mode, metrics } = snapshot;
   const solar = mode === 'solar';
@@ -127,7 +138,7 @@ function PowerFlowCard({ snapshot }) {
       : `${solar ? 'Solar' : 'PSU'} powers the ESP32 · battery full`;
 
   return (
-    <Card className="flex flex-col">
+    <Card ref={cardRef} className={`flex flex-col ${onScreen ? '' : 'flow-paused'}`}>
       <CardHeader icon={onBattery ? BatteryMedium : solar ? Sun : Plug} tone={state.tone} title="Power flow" subtitle={route} />
 
       <div className="mt-5 flex items-baseline justify-between gap-3">
