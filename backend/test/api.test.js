@@ -44,6 +44,9 @@ test('endpoints (MOCK_DATA)', async () => {
     assert.equal(hist.status, 200);
     assert.ok(hist.body.series.temperature.points.length > 100);
     assert.ok(hist.body.series.batteryPercent.points.length > 100);
+    const ina = await get('/history?range=24h&metrics=sourceVoltage,solarCurrent,batteryVoltage,batteryCurrent');
+    for (const k of ['solarCurrentMa', 'solarPowerMw', 'batteryCurrentMa', 'batteryPowerMw']) assert.ok(ina.body.series[k].points.length > 100, k);
+    assert.ok(ina.body.series.solarCurrentMa.points.every(([, v]) => v >= 0));
 
     const energy = await get('/energy?range=7d');
     assert.equal(energy.status, 200);

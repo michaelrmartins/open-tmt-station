@@ -14,6 +14,7 @@ const TABS = [
   { value: 'batteryVoltage', label: 'Battery voltage', tone: 'sage', unit: 'V', digits: 3 },
   { value: 'batteryCurrentMa', label: 'Battery current', tone: 'sage', unit: 'mA', digits: 0, reference: { value: 0, label: 'Charging above, discharging below' } },
   { value: 'sourceVoltage', label: 'Solar voltage', tone: 'apricot', unit: 'V', digits: 2 },
+  { value: 'solarCurrentMa', label: 'Solar current', tone: 'apricot', unit: 'mA', digits: 0 },
   { value: 'solarPowerMw', label: 'Solar power', tone: 'apricot', unit: 'mW', digits: 0 },
   { value: 'internalTemperature', label: 'Enclosure', tone: 'coral', unit: '°C', digits: 1 },
 ];
@@ -39,13 +40,9 @@ export function HistorySection({ history, rangeMs }) {
         tone={cfg.tone}
         title="History"
         subtitle={history ? `Averaged every ${history.interval}` : 'Loading'}
-        right={
-          <div className="hidden lg:block">
-            <Segmented label="Metric" size="sm" value={tab} onChange={setTab} options={TABS} />
-          </div>
-        }
       />
-      <div className="mt-4 lg:hidden">
+      {/* Tabs on their own row: 12 metrics no longer fit next to the title */}
+      <div className="mt-4">
         <Segmented label="Metric" size="sm" value={tab} onChange={setTab} options={TABS} />
       </div>
 
