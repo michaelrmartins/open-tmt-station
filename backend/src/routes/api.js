@@ -206,6 +206,10 @@ export function createApiRouter({ config, repo, cache, weather }) {
           if (m === 'batteryCurrent') {
             series.batteryCurrentMa = { unit: 'mA', label: 'Battery current', points: toPairs(downsample(s[m], maxPoints).map((p) => ({ t: p.t, v: p.v * 1000 })), 1) };
           }
+          if (m === 'solarCurrent') {
+            // panel current in mA, absolute (it cannot flow back through the charger)
+            series.solarCurrentMa = { unit: 'mA', label: 'Solar current', points: toPairs(downsample(s[m], maxPoints).map((p) => ({ t: p.t, v: Math.abs(p.v) * 1000 })), 1) };
+          }
           if (m === 'solarCurrent' && s.sourceVoltage) {
             const v = new Map(s.sourceVoltage.map((p) => [p.t, p.v]));
             const pw = s[m].filter((p) => v.has(p.t)).map((p) => ({ t: p.t, v: Math.abs(p.v) * v.get(p.t) * 1000 }));
