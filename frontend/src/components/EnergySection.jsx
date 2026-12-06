@@ -3,7 +3,7 @@ import { BatteryCharging, BatteryFull, BatteryLow, BatteryMedium, CircuitBoard, 
 import { ScaleBar } from './charts.jsx';
 import { Card, CardHeader, Divider, IconChip, Pill, Skeleton, Stat, TrendPill, ICON_STROKE } from './ui.jsx';
 import { FLOW_STATE, TONES, batteryTone, label } from '../lib/labels.js';
-import { fmtDateTime, fmtDuration, fmtHours, fmtNum, fmtSigned, fmtTime } from '../lib/format.js';
+import { fmtCurrent, fmtDateTime, fmtDuration, fmtEnergy, fmtHours, fmtNum, fmtPower, fmtSigned, fmtTime } from '../lib/format.js';
 
 // ---------------------------------------------------------------------------
 // Battery
@@ -31,15 +31,27 @@ function BatteryCard({ battery }) {
   const tone = batteryTone(battery.percent);
   const charging = battery.trend === 'up';
   const Icon = charging ? BatteryCharging : battery.percent >= 60 ? BatteryFull : battery.percent >= 20 ? BatteryMedium : BatteryLow;
-  const trendLabel = battery.trend === 'up' ? `Charging ${fmtSigned(battery.rate, 0)} mV/h` : battery.trend === 'down' ? `Discharging ${fmtSigned(battery.rate, 0)} mV/h` : 'Stable';
+  // With the INA219 the label shows the measured current; without it, the voltage slope
+  const trendLabel = battery.measured
+    ? battery.state === 'charging'
+      ? `Charging ${fmtCurrent(battery.currentMa)}`
+      : battery.state === 'discharging'
+        ? `Discharging ${fmtCurrent(battery.currentMa)}`
+        : 'Idle'
+    : battery.trend === 'up'
+      ? `Charging ${fmtSigned(battery.rate, 0)} mV/h`
+      : battery.trend === 'down'
+        ? `Discharging ${fmtSigned(battery.rate, 0)} mV/h`
+        : 'Stable';
+  const etaHow = (e) => (e?.method === 'current' ? `at ${fmtCurrent(Math.abs(e.currentMa), false)}` : 'from the voltage trend');
 
   let eta = null;
   if (battery.toEmpty) {
     eta = battery.toEmpty.overMaxDays
       ? { title: 'Empty in', value: `More than ${battery.toEmpty.overMaxDays} days`, at: null }
-      : { title: 'Empty in', value: fmtHours(battery.toEmpty.hours), at: battery.toEmpty.at };
+      : { title: 'Empty in', value: fmtHours(battery.toEmpty.hours), at: battery.toEmpty.at, how: etaHow(battery.toEmpty) };
   } else if (battery.toFull) {
-    eta = { title: 'Full in', value: fmtHours(battery.toFull.hours), at: battery.toFull.at };
+    eta = { title: 'Full in', value: fmtHours(battery.toFull.hours), at: battery.toFull.at, how: etaHow(battery.toFull) };
   }
 
   return (
@@ -66,6 +78,7 @@ function BatteryCard({ battery }) {
             <div className="text-[14px] text-ink-2">
               {eta.title} <span className="tabular font-semibold text-ink">{eta.value}</span>
               {eta.at && <span className="text-ink-3"> · around {fmtDateTime(eta.at)}</span>}
+              {eta.how && <span className="text-ink-3"> · {eta.how}</span>}
             </div>
           </div>
         ) : (
@@ -78,9 +91,19 @@ function BatteryCard({ battery }) {
 
       <Divider />
       <div className="grid grid-cols-3 gap-2">
-        <Stat label="Min · 3 h" value={fmtNum(battery.min, 3)} unit="V" />
-        <Stat label="Max · 3 h" value={fmtNum(battery.max, 3)} unit="V" />
-        <Stat label="Rate" value={fmtSigned(battery.ratePercent, 1)} unit="%/h" />
+        {battery.measured ? (
+          <>
+            <Stat label="Current" value={fmtCurrent(battery.currentMa)} hint={battery.state === 'charging' ? 'Into the battery' : battery.state === 'discharging' ? 'Out of the battery' : 'Charger idle'} />
+            <Stat label="Power" value={fmtPower(battery.powerMw, true)} />
+            <Stat label="Range · 3 h" value={`${fmtNum(battery.min, 2)}–${fmtNum(battery.max, 2)}`} unit="V" />
+          </>
+        ) : (
+          <>
+            <Stat label="Min · 3 h" value={fmtNum(battery.min, 3)} unit="V" />
+            <Stat label="Max · 3 h" value={fmtNum(battery.max, 3)} unit="V" />
+            <Stat label="Rate" value={fmtSigned(battery.ratePercent, 1)} unit="%/h" />
+          </>
+        )}
       </div>
     </Card>
   );
@@ -131,11 +154,19 @@ function PowerFlowCard({ snapshot }) {
   const charging = flow.state === 'charging';
   const onBattery = flow.state === 'battery';
   const loadTone = srcOn ? srcTone : 'apricot';
+  const srcName = solar ? 'Solar' : 'PSU';
   const route = charging
-    ? `${solar ? 'Solar' : 'PSU'} powers the ESP32 and charges the battery`
+    ? `${srcName} powers the ESP32 and charges the battery`
     : onBattery
-      ? `Battery powers the ESP32 · ${solar ? 'solar' : 'PSU'} offline`
-      : `${solar ? 'Solar' : 'PSU'} powers the ESP32 · battery full`;
+      ? srcOn
+        ? `${srcName} too weak for the load · battery covers the rest`
+        : `Battery powers the ESP32 · ${solar ? 'solar' : 'PSU'} offline`
+      : `${srcName} powers the ESP32 · battery full`;
+  const measured = flow.measured;
+  const srcValue = `${fmtNum(metrics.sourceVoltage.voltage, 2)} V${measured && metrics.sourceVoltage.powerMw != null ? ` · ${fmtPower(metrics.sourceVoltage.powerMw)}` : ''}`;
+  const batValue = measured && flow.batteryCurrentMa != null ? `${fmtNum(bat.voltage, 2)} V · ${fmtCurrent(flow.batteryCurrentMa)}` : `${fmtNum(bat.voltage, 2)} V · ${fmtNum(bat.percent, 0)}%`;
+  const espValue =
+    snapshot.status === 'sleeping' ? 'Sleeping' : !snapshot.online ? 'No recent data' : measured && flow.loadMw != null ? `≈ ${fmtPower(flow.loadMw)}` : 'Running';
 
   return (
     <Card ref={cardRef} className={`flex flex-col ${onScreen ? '' : 'flow-paused'}`}>
@@ -151,7 +182,7 @@ function PowerFlowCard({ snapshot }) {
 
       {/* Diagram: 3 columns x 3 rows */}
       <div className="mt-6 grid grid-cols-[auto_1fr_auto_1fr_auto] grid-rows-[auto_36px_auto] items-center">
-        <FlowNode icon={solar ? Sun : PlugZap} tone={srcOn ? srcTone : 'slate'} title={solar ? 'Solar' : 'PSU'} value={`${fmtNum(metrics.sourceVoltage.voltage, 2)} V`} dim={!srcOn} />
+        <FlowNode icon={solar ? Sun : PlugZap} tone={srcOn ? srcTone : 'slate'} title={srcName} value={srcValue} dim={!srcOn} />
         <div className={`flow-h mx-2 mb-9 h-[3px] ${srcOn ? 'is-active' : ''}`} style={{ color: TONES[srcTone].line }}>
           {srcOn && <FlowDots />}
         </div>
@@ -159,7 +190,7 @@ function PowerFlowCard({ snapshot }) {
         <div className="flow-h is-active mx-2 mb-9 h-[3px]" style={{ color: TONES[loadTone].line }}>
           <FlowDots />
         </div>
-        <FlowNode icon={Cpu} tone={loadTone} title="ESP32" value={snapshot.status === 'sleeping' ? 'Sleeping' : snapshot.online ? 'Running' : 'No recent data'} />
+        <FlowNode icon={Cpu} tone={loadTone} title="ESP32" value={espValue} />
 
         <div />
         <div />
@@ -171,7 +202,7 @@ function PowerFlowCard({ snapshot }) {
 
         <div />
         <div />
-        <FlowNode icon={charging ? BatteryCharging : BatteryMedium} tone={batteryTone(bat.percent)} title="Battery" value={`${fmtNum(bat.voltage, 2)} V · ${fmtNum(bat.percent, 0)}%`} />
+        <FlowNode icon={charging ? BatteryCharging : BatteryMedium} tone={batteryTone(bat.percent)} title="Battery" value={batValue} />
         <div />
         <div />
       </div>
@@ -215,13 +246,20 @@ function PowerInputCard({ power, rangeLabel }) {
 
   return (
     <Card className="flex flex-col">
-      <CardHeader icon={solar ? Sun : Plug} tone={tone} title={solar ? 'Solar panel' : 'USB supply'} subtitle="DC input voltage" right={<Pill tone={STATUS_TONE[power.status] || 'slate'}>{label(power.status)}</Pill>} />
+      <CardHeader icon={solar ? Sun : Plug} tone={tone} title={solar ? 'Solar panel' : 'USB supply'} subtitle={power.measured ? 'Panel output · INA219' : 'DC input voltage'} right={<Pill tone={STATUS_TONE[power.status] || 'slate'}>{label(power.status)}</Pill>} />
 
       <div className="mt-5 flex items-baseline gap-1.5">
         <span className="tabular text-[44px] font-semibold leading-none tracking-[-0.03em]">{fmtNum(power.voltage, 2)}</span>
         <span className="text-[17px] font-medium text-ink-2">V</span>
       </div>
-      <div className="mt-1.5 text-[14px] font-medium" style={{ color: TONES[tone].fg }}>{label(power.level)}</div>
+      <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 text-[14px] font-medium">
+        <span style={{ color: TONES[tone].fg }}>{label(power.level)}</span>
+        {power.measured && (
+          <span className="tabular text-ink-2">
+            {fmtCurrent(power.currentMa, false)} · {fmtPower(power.powerMw)}
+          </span>
+        )}
+      </div>
 
       {/* Scale with the charger / USB-spec zone */}
       <div className="mt-5">
@@ -242,8 +280,17 @@ function PowerInputCard({ power, rangeLabel }) {
       <div className="grid grid-cols-3 gap-2">
         {solar ? (
           <>
-            <Stat label={`Peak · ${rangeLabel}`} value={fmtNum(power.max, 2)} unit="V" />
-            <Stat label="Average" value={fmtNum(power.avg, 2)} unit="V" />
+            {power.measured ? (
+              <>
+                <Stat label={`Peak power · ${rangeLabel}`} value={fmtPower(power.peakPowerMw)} hint={power.peakPowerAt ? `at ${fmtTime(power.peakPowerAt)}` : null} />
+                <Stat label="Harvested" value={fmtEnergy(power.energyWh)} hint={power.chargeMah != null ? `${fmtNum(power.chargeMah, 0)} mAh` : null} />
+              </>
+            ) : (
+              <>
+                <Stat label={`Peak · ${rangeLabel}`} value={fmtNum(power.max, 2)} unit="V" />
+                <Stat label="Average" value={fmtNum(power.avg, 2)} unit="V" />
+              </>
+            )}
             <Stat label="Charge window" value={fmtDuration(power.chargeWindowMs)} hint="Time above 4.3 V" />
           </>
         ) : (
@@ -318,14 +365,46 @@ function EnergyStatsCard({ energy, rangeLabel }) {
       <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatTile icon={solar ? Sun : Plug} tone={solar ? 'apricot' : 'sky'} title={`Time on ${solar ? 'solar' : 'PSU'}`} value={fmtDuration(totals.source)} hint={`Charging ${fmtDuration(totals.charging)}`} />
         <StatTile icon={BatteryMedium} tone="sage" title="Time on battery" value={fmtDuration(totals.battery)} hint={`Full ${fmtDuration(totals.full)}`} />
-        <StatTile icon={TrendingDown} tone="apricot" title="Discharge rate" value={discharge ? fmtSigned(discharge.rateMvH, 1) : '--'} unit="mV/h" hint={discharge ? `${fmtSigned(discharge.ratePercentH, 2)} %/h` : 'Not enough data'} />
-        <StatTile icon={TrendingUp} tone="sage" title="Charge rate" value={charge ? fmtSigned(charge.rateMvH, 1) : '--'} unit="mV/h" hint={charge ? `${fmtSigned(charge.ratePercentH, 2)} %/h` : 'Not enough data'} />
-        <StatTile icon={Hourglass} tone="lilac" title="Autonomy" value={fmtHours(discharge?.autonomyHours)} hint="Full to empty, average load" />
-        <StatTile icon={BatteryCharging} tone="teal" title="Full recharge" value={fmtHours(charge?.fullChargeHours)} hint="Empty to full, average rate" />
+        {discharge?.currentMa != null ? (
+          <StatTile icon={TrendingDown} tone="apricot" title="Discharge current" value={fmtCurrent(discharge.currentMa)} hint={`${fmtPower(discharge.powerMw, true)} average`} />
+        ) : (
+          <StatTile icon={TrendingDown} tone="apricot" title="Discharge rate" value={discharge ? fmtSigned(discharge.rateMvH, 1) : '--'} unit="mV/h" hint={discharge ? `${fmtSigned(discharge.ratePercentH, 2)} %/h` : 'Not enough data'} />
+        )}
+        {charge?.currentMa != null ? (
+          <StatTile icon={TrendingUp} tone="sage" title="Charge current" value={fmtCurrent(charge.currentMa)} hint={`${fmtPower(charge.powerMw, true)} average`} />
+        ) : (
+          <StatTile icon={TrendingUp} tone="sage" title="Charge rate" value={charge ? fmtSigned(charge.rateMvH, 1) : '--'} unit="mV/h" hint={charge ? `${fmtSigned(charge.ratePercentH, 2)} %/h` : 'Not enough data'} />
+        )}
+        <StatTile
+          icon={Hourglass}
+          tone="lilac"
+          title="Autonomy"
+          value={fmtHours(discharge?.autonomyHours)}
+          hint={discharge?.method === 'current' && energy.battery?.capacityMah ? `Full to empty at the average draw (${fmtNum(energy.battery.capacityMah, 0)} mAh)` : 'Full to empty, from the voltage trend'}
+        />
+        <StatTile
+          icon={BatteryCharging}
+          tone="teal"
+          title="Full recharge"
+          value={fmtHours(charge?.fullChargeHours)}
+          hint={charge?.method === 'current' && energy.battery?.capacityMah ? 'Empty to full at the average charge current' : 'Empty to full, from the voltage trend'}
+        />
       </div>
+
+      {energy.energy && (
+        <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <StatTile icon={Sun} tone="apricot" title="Solar harvested" value={fmtEnergy(energy.energy.solarWh)} hint={energy.energy.solarMah != null ? `${fmtNum(energy.energy.solarMah, 0)} mAh from the panel` : 'No panel current data'} />
+          <StatTile icon={TrendingUp} tone="sage" title="Into the battery" value={`${fmtNum(energy.energy.batteryInMah, 0)} mAh`} hint={fmtEnergy(energy.energy.batteryInWh)} />
+          <StatTile icon={TrendingDown} tone="apricot" title="Out of the battery" value={`${fmtNum(energy.energy.batteryOutMah, 0)} mAh`} hint={`${fmtEnergy(energy.energy.batteryOutWh)} · net ${fmtSigned(energy.energy.batteryNetMah, 0)} mAh`} />
+          <StatTile icon={Cpu} tone="rose" title="Station consumption" value={fmtPower(energy.energy.loadAvgMw)} hint={energy.energy.loadWh != null ? `${fmtEnergy(energy.energy.loadWh)} total, incl. charger losses` : 'Needs the panel current'} />
+        </div>
+      )}
       <p className="mt-4 text-[12px] text-ink-3">
-        Rates come from linear regressions over each continuous charging or discharging segment, weighted by duration. Charge level is estimated
-        linearly from voltage, so treat autonomy figures as approximations. Last reading {fmtTime(energy.battery?.time)}.
+        {energy.measured
+          ? 'Charge state, currents and energy are measured by the INA219 modules (panel output and battery); energy is current integrated over time. '
+          : 'Rates come from linear regressions over each continuous charging or discharging segment, weighted by duration. '}
+        Charge level is estimated linearly from voltage{energy.battery?.capacityMah ? '' : ', so treat autonomy figures as approximations (set BAT_CAPACITY_MAH for current-based estimates)'}. Last
+        reading {fmtTime(energy.battery?.time)}.
       </p>
     </Card>
   );

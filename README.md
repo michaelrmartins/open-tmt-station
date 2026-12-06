@@ -71,12 +71,16 @@ Measurement `mqtt_consumer`, filtered with `"topic" =~ /^tele\/esp32_varanda\//`
 | `pressure`            | `BMP280_Pressure`    | hPa  | BMP280            |
 | `internalTemperature` | `BMP280_Temperature` | °C   | BMP280 (enclosure)|
 | `illuminance`         | `BH1750_Illuminance` | lx   | BH1750            |
-| `sourceVoltage`       | `ANALOG_Voltage1`    | V    | DC input (solar / USB) |
-| `batteryVoltage`      | `ANALOG_Voltage2`    | V    | Li-ion battery    |
+| `sourceVoltage`       | `INA219-1_Voltage` (fallback `ANALOG_Voltage1`) | V | Solar panel output, before the CN3065 |
+| `solarCurrent`        | `INA219-1_Current`   | A    | Solar panel output (taken as absolute) |
+| `batteryVoltage`      | `INA219-2_Voltage` (fallback `ANALOG_Voltage2`) | V | Li-ion battery |
+| `batteryCurrent`      | `INA219-2_Current`   | A    | Battery: > 0 charging, < 0 discharging |
 | `wifiSignal`          | `Wifi_Signal`        | dBm  | Tasmota STATE     |
 | `loadAvg`             | `LoadAvg`            | %    | Tasmota STATE     |
 | `uptime`              | `UptimeSec`          | s    | Tasmota STATE     |
 | `deepSleep`           | `DeepSleepTime`      | s    | Tasmota SENSOR (configured sleep interval, 0 = disabled) |
+
+Power is measured by two INA219 modules (Tasmota `INA219-1` and `INA219-2`). For time buckets without INA219 data (before the upgrade) the old analog fields are used, so long ranges keep their history; set `LEGACY_ANALOG_FIELDS=false` to turn that off. Any field name can be overridden in `.env` with `FIELD_<METRIC>` (for example `FIELD_BATTERY_CURRENT=INA219-2_Current`). The INA219 `Power` field is not used: Tasmota sends it rounded to whole watts (`-0` for about −0.3 W), so power is computed as voltage × current.
 
 The API runs one aggregated InfluxQL query per request type, for example (range `24h`):
 
@@ -147,12 +151,17 @@ Ported from the dashboard's HTML Graphics panels (`backend/src/lib/calculations.
 | Battery rate | Slope over 30 min in mV/h (and %/h). Charging / discharging above ±20 mV/h |
 | Time to empty | Remaining mV divided by the discharge slope over 2 h (at least 10 points). Capped at 30 days |
 | Time to full | Remaining mV divided by the current charge slope (linear estimate) |
-| Power state | Source below 4.0 V (solar) or 4.5 V (PSU): **battery**. Battery rising above 8 mV/h (20 min window): **charging**. Battery at or above 4.06 V: **full**. Otherwise charging |
+| Power state | From the INA219-2 battery current: above +`BAT_CURRENT_DEADBAND_MA` (default 5 mA) **charging**, below −5 mA **battery** (discharging, also when the panel is too weak for the load), in between **full** if the panel is present. Without current (old analog data): source below 4.0 V (solar) or 4.5 V (PSU) **battery**, battery rising above 8 mV/h **charging**, at or above 4.06 V **full** |
+| Battery current and power | Latest current = mean of the last 4 min (smooths INA219 noise); power = voltage × current |
+| Time to empty / full | With `BAT_CAPACITY_MAH`: remaining (or missing) capacity, from the voltage-based percentage, divided by the measured current. Without it: voltage slope, as before |
+| Solar power and energy | Panel power = voltage × \|current\|; peak power over the range; energy harvested = power integrated over time (gaps longer than 10 min, or 2.5 buckets, are skipped) |
+| Battery energy | Current integrated over time: mAh and Wh in (charging) and out (discharging), and net |
+| Station consumption | Solar energy − energy into the battery + energy out of the battery, over the covered time. The CN3065 is a linear charger, so this includes its losses. Live value on the power flow: solar power − battery power |
 | Time in current state | Since the last state change. Shown as "for over" if no change happened inside the window |
 | Time on battery / on source | Each interval between consecutive readings is assigned to the earlier state. Gaps longer than 10 min, or 2.5 buckets, are ignored |
-| Consumption while discharging | Slope of every continuous battery-only segment (≥ 10 min, ≥ 3 points), weighted by duration, in mV/h and %/h |
+| Consumption while discharging | With the INA219: average discharge current and power, weighted by time. Also (and for old data) the slope of every continuous battery-only segment (≥ 10 min, ≥ 3 points), weighted by duration, in mV/h and %/h |
 | Charge rate | Same method on charging segments |
-| Autonomy / full recharge | Battery capacity (`BAT_MAX − BAT_EMPTY`, in mV) divided by the average discharge / charge rate |
+| Autonomy / full recharge | With `BAT_CAPACITY_MAH`: capacity divided by the average discharge / charge current. Otherwise the voltage span (`BAT_MAX − BAT_EMPTY`, in mV) divided by the average discharge / charge rate |
 | DC input | Solar: charger active ≥ 4.3 V, limit ≥ 4.0 V, sun levels. PSU: USB spec 4.75–5.25 V. Ripple is the peak-to-peak value over 30 min. The charge window is the time spent at or above 4.3 V |
 | Wi-Fi quality | `2 × (dBm + 100)`, clamped to 0–100 % |
 | Uptime | Boot time = last report time − `UptimeSec`. A restart is counted when the counter drops by more than 5 s |

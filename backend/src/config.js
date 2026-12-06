@@ -39,9 +39,15 @@ export const config = {
   },
 
   battery: {
-    // Grafana dashboard constants: $BAT_EMPTY and $BAT_MAX
+    // Voltage scale for the charge percentage. 4.20 V is the CN3065 end-of-charge voltage; the old
+    // analog divider read low, hence the former 4.135 default ($BAT_MAX in Grafana).
     empty: num(process.env.BAT_EMPTY, 3.0),
-    full: num(process.env.BAT_MAX, 4.135),
+    full: num(process.env.BAT_MAX, 4.2),
+    // Optional: rated capacity in mAh. With it, time to empty / full and autonomy come from the
+    // measured INA219 current instead of the voltage slope.
+    capacityMah: num(process.env.BAT_CAPACITY_MAH, 0) || null,
+    // Battery current within +/- this (mA) counts as idle (neither charging nor discharging)
+    deadbandMa: num(process.env.BAT_CURRENT_DEADBAND_MA, 5),
   },
 
   // External weather (OpenWeather). Fetched by a background scheduler, never per request.

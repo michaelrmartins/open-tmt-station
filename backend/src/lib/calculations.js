@@ -400,17 +400,59 @@ export function connectionStatus(lastUpdate, sleep, now = Date.now(), { liveWind
 // ---------------------------------------------------------------------------
 // Energy
 // ---------------------------------------------------------------------------
+/** Readings of a series indexed by timestamp (series from the same query share bucket times). */
+const byTime = (pts) => new Map(pts.map((p) => [p.t, p.v]));
+const cleanCurrent = (pts) => (pts || []).filter((x) => Number.isFinite(x.v) && Math.abs(x.v) <= 10);
+/** Latest current in mA: mean of the last few minutes (smooths INA219 noise), or null if stale. */
+function latestCurrentMa(pts, refTime, windowMs = 4 * MIN) {
+  const p = cleanCurrent(pts);
+  if (!p.length) return null;
+  const last = p[p.length - 1];
+  if (refTime != null && Math.abs(refTime - last.t) > 15 * MIN) return null; // no recent current reading
+  const win = lastWindow(p, windowMs);
+  return (win.reduce((a, x) => a + x.v, 0) / win.length) * 1000;
+}
+/** Battery state from its current (mA): > deadband charging, < -deadband discharging, else idle. */
+export const currentState = (ma, deadband = 5) => (ma > deadband ? 'charging' : ma < -deadband ? 'discharging' : 'idle');
+
+/**
+ * Integrates current (and power, with the paired voltage) over time.
+ * Returns mAh / Wh in and out (positive and negative current) and the covered hours.
+ * Intervals longer than gapMs (missing data) are skipped.
+ */
+export function integrateCurrent(currentPts, voltagePts, gapMs, { abs = false } = {}) {
+  const c = cleanCurrent(currentPts);
+  const v = byTime(voltagePts || []);
+  let inMah = 0, outMah = 0, inWh = 0, outWh = 0, ms = 0, lastV = null;
+  for (let i = 1; i < c.length; i++) {
+    const a = c[i - 1], b = c[i], dt = b.t - a.t;
+    if (dt <= 0 || dt > gapMs) continue;
+    const h = dt / H;
+    const ia = abs ? Math.abs(a.v) : a.v, ib = abs ? Math.abs(b.v) : b.v;
+    const va = v.get(a.t) ?? lastV, vb = v.get(b.t) ?? va;
+    if (vb != null) lastV = vb;
+    const iAvg = (ia + ib) / 2; // A
+    const pAvg = va != null && vb != null ? (va * ia + vb * ib) / 2 : null; // W
+    if (iAvg >= 0) { inMah += iAvg * 1000 * h; if (pAvg != null) inWh += pAvg * h; }
+    else { outMah += -iAvg * 1000 * h; if (pAvg != null) outWh += -pAvg * h; }
+    ms += dt;
+  }
+  return { inMah, outMah, inWh, outWh, hours: ms / H };
+}
+
 export const batteryPercent = (v, { empty, full }) => clamp(((v - empty) / (full - empty)) * 100, 0, 100);
 /** Converts mV/h to %/h using the same linear voltage scale as Grafana. */
 const mvhToPctH = (mvh, { empty, full }) => (mvh / ((full - empty) * 1000)) * 100;
 
 /**
- * Battery (ANALOG_Voltage2). Linear percentage between BAT_EMPTY and BAT_MAX,
- * rate in mV/h (30 min regression), trend (20 mV/h threshold) and
- * time to empty (2 h regression, >= 10 points, capped at 30 days).
- * Extra: time to full while charging.
+ * Battery (INA219-2, or the old analog reading). Linear percentage between BAT_EMPTY and BAT_MAX,
+ * voltage rate in mV/h (30 min regression).
+ * With the INA219 current: charging / discharging / idle comes straight from the current sign,
+ * plus current (mA) and power (mW); with BAT_CAPACITY_MAH, time to empty / full uses the current.
+ * Without current (old data): trend from the voltage slope (20 mV/h threshold) and time to empty
+ * from a 2 h regression (>= 10 points, capped at 30 days), as before.
  */
-export function battery(pts, bat, now = Date.now()) {
+export function battery(pts, bat, now = Date.now(), currentPts = []) {
   const cfg = THRESHOLDS.battery;
   const p = pts.filter((x) => x.v > 2.5 && x.v < 5);
   const s = summarize(p, now);
@@ -419,24 +461,42 @@ export function battery(pts, bat, now = Date.now()) {
   const voltage = s.current;
   const percent = batteryPercent(voltage, bat);
   const rate = windowRate(p, cfg.rateWindowMs, { scale: 1000 });
-  const trend = trendOf(rate, cfg.rateThreshold);
+  const deadband = bat.deadbandMa ?? 5;
+
+  // Measured current (INA219-2): positive = charging, negative = discharging
+  const currentMa = latestCurrentMa(currentPts, s.time);
+  const measured = currentMa != null;
+  const state = measured ? currentState(currentMa, deadband) : null;
+  const trend = measured ? (state === 'charging' ? 'up' : state === 'discharging' ? 'down' : 'flat') : trendOf(rate, cfg.rateThreshold);
+  const cap = (hours) => hours / 24 > cfg.etaMaxDays;
 
   // Time to empty
   let toEmpty = null;
-  const longWin = lastWindow(p, cfg.etaWindowMs);
-  const longRate = longWin.length >= cfg.etaMinPoints ? slopePerHour(longWin, 1000) : null;
-  const etaRate = longRate !== null && longRate < 0 ? longRate : rate;
-  if (trend === 'down' && etaRate < 0 && voltage > bat.empty) {
-    const hours = ((voltage - bat.empty) * 1000) / -etaRate;
-    const capped = hours / 24 > cfg.etaMaxDays;
-    toEmpty = { hours: capped ? null : round(hours, 2), overMaxDays: capped ? cfg.etaMaxDays : null, at: capped ? null : Math.round(s.time + hours * H), rateMvH: round(etaRate, 1) };
+  if (trend === 'down' && voltage > bat.empty) {
+    if (measured && bat.capacityMah) {
+      const hours = ((bat.capacityMah * percent) / 100) / -currentMa;
+      toEmpty = { hours: cap(hours) ? null : round(hours, 2), overMaxDays: cap(hours) ? cfg.etaMaxDays : null, at: cap(hours) ? null : Math.round(s.time + hours * H), method: 'current', currentMa: round(currentMa, 1) };
+    } else {
+      const longWin = lastWindow(p, cfg.etaWindowMs);
+      const longRate = longWin.length >= cfg.etaMinPoints ? slopePerHour(longWin, 1000) : null;
+      const etaRate = longRate !== null && longRate < 0 ? longRate : rate;
+      if (etaRate < 0) {
+        const hours = ((voltage - bat.empty) * 1000) / -etaRate;
+        toEmpty = { hours: cap(hours) ? null : round(hours, 2), overMaxDays: cap(hours) ? cfg.etaMaxDays : null, at: cap(hours) ? null : Math.round(s.time + hours * H), method: 'voltage', rateMvH: round(etaRate, 1) };
+      }
+    }
   }
 
   // Time to full (linear estimate; CC/CV charging slows down near the end)
   let toFull = null;
-  if (trend === 'up' && rate > 0 && voltage < bat.full) {
-    const hours = ((bat.full - voltage) * 1000) / rate;
-    toFull = { hours: round(hours, 2), at: Math.round(s.time + hours * H), rateMvH: round(rate, 1) };
+  if (trend === 'up' && voltage < bat.full) {
+    if (measured && bat.capacityMah) {
+      const hours = ((bat.capacityMah * (100 - percent)) / 100) / currentMa;
+      toFull = { hours: round(hours, 2), at: Math.round(s.time + hours * H), method: 'current', currentMa: round(currentMa, 1) };
+    } else if (rate > 0) {
+      const hours = ((bat.full - voltage) * 1000) / rate;
+      toFull = { hours: round(hours, 2), at: Math.round(s.time + hours * H), method: 'voltage', rateMvH: round(rate, 1) };
+    }
   }
 
   return {
@@ -449,22 +509,29 @@ export function battery(pts, bat, now = Date.now()) {
     max: round(s.max, 3),
     rate: round(rate, 1), // mV/h
     ratePercent: round(mvhToPctH(rate, bat), 2), // %/h
-    trend, // up = charging, down = discharging, flat = stable
+    trend, // up = charging, down = discharging, flat = stable / idle
+    state, // charging | discharging | idle (from the INA219 current), null without current
+    currentMa: measured ? round(currentMa, 1) : null,
+    powerMw: measured ? round(voltage * currentMa, 0) : null,
+    measured, // true when charge state comes from the measured current
     toEmpty,
     toFull,
     empty: bat.empty,
     full: bat.full,
+    capacityMah: bat.capacityMah ?? null,
     time: s.time,
     stale: s.stale,
   };
 }
 
 /**
- * DC input (ANALOG_Voltage1) - solar panel or USB supply.
+ * DC input (INA219-1 on the solar panel output, or the old analog reading) - solar panel or USB supply.
  * Level, charger status, ripple (peak-to-peak over 30 min, mV) and
  * "charge window": time with voltage >= 4.3 V (gaps > 10 min ignored).
+ * With the INA219 current: current (mA), power (mW), peak power and energy harvested (Wh).
+ * The panel current is taken as an absolute value (it cannot flow back through the charger).
  */
-export function powerInput(pts, mode = 'solar', now = Date.now(), gapMs = THRESHOLDS.power.gapMs) {
+export function powerInput(pts, mode = 'solar', now = Date.now(), gapMs = THRESHOLDS.power.gapMs, currentPts = []) {
   const P = THRESHOLDS.power;
   const p = pts.filter((x) => x.v >= 0 && x.v <= 15);
   const s = summarize(p, now);
@@ -488,10 +555,30 @@ export function powerInput(pts, mode = 'solar', now = Date.now(), gapMs = THRESH
   }
   const sun = clamp((cur - P.solar.nightBelow) / (6.5 - P.solar.nightBelow), 0, 1);
 
+  // Current and power from the INA219
+  const ma = latestCurrentMa(currentPts, s.time);
+  const currentMa = ma == null ? null : Math.abs(ma);
+  const vAt = byTime(p);
+  let peakPowerMw = null, peakAt = null;
+  for (const c of cleanCurrent(currentPts)) {
+    const v = vAt.get(c.t);
+    if (v == null) continue;
+    const mw = v * Math.abs(c.v) * 1000;
+    if (peakPowerMw == null || mw > peakPowerMw) { peakPowerMw = mw; peakAt = c.t; }
+  }
+  const harvested = currentPts.length ? integrateCurrent(currentPts, p, gapMs, { abs: true }) : null;
+
   return {
     mode,
     unit: 'V',
     voltage: round(cur, 2),
+    currentMa: currentMa == null ? null : round(currentMa, 1),
+    powerMw: currentMa == null ? null : round(cur * currentMa, 0),
+    peakPowerMw: round(peakPowerMw, 0),
+    peakPowerAt: peakAt,
+    energyWh: harvested ? round(harvested.inWh, 3) : null,
+    chargeMah: harvested ? round(harvested.inMah, 1) : null,
+    measured: currentMa != null,
     level: levelOf(mode, cur),
     status,
     min: round(s.min, 2),
@@ -504,6 +591,13 @@ export function powerInput(pts, mode = 'solar', now = Date.now(), gapMs = THRESH
     time: s.time,
     stale: s.stale,
   };
+}
+
+/** Current reading (INA219, amperes in) summarised in mA. */
+export function currentSummary(pts, now = Date.now()) {
+  const p = pts.filter((x) => Math.abs(x.v) <= 10).map((x) => ({ t: x.t, v: x.v * 1000 }));
+  const s = summarize(p, now);
+  return { unit: 'mA', value: round(s.current, 1), min: round(s.min, 1), max: round(s.max, 1), avg: round(s.avg, 1), time: s.time, stale: s.stale };
 }
 
 // ---------------------------------------------------------------------------
@@ -530,24 +624,44 @@ export function batterySlopes(batPts, windowMs = THRESHOLDS.flow.slopeWindowMs) 
 }
 
 /**
- * State timeline built from the source and battery series.
- * Returns ordered events { t, state, src, bat }.
+ * State from the measured battery current (mA): charging above the deadband, on battery below
+ * minus the deadband; idle means the charger is done ("full") if the source is present.
  */
-export function stateTimeline(srcPts, batPts, mode, { slopeWindowMs } = {}) {
+export function stateFromCurrent(ma, src, mode, deadband = 5) {
+  if (ma > deadband) return 'charging';
+  if (ma < -deadband) return 'battery';
+  return src >= THRESHOLDS.flow.sourceOn[mode] ? 'full' : 'battery';
+}
+
+/**
+ * State timeline built from the source and battery series.
+ * Uses the battery current when there is a reading for the bucket (INA219), otherwise the
+ * voltage-slope rules (old analog data).
+ * Returns ordered events { t, state, src, bat, ma }.
+ */
+export function stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts = [], deadbandMa = 5 } = {}) {
   const src = srcPts.filter((p) => p.v >= 0 && p.v < 15);
   const batt = batPts.filter((p) => p.v > 2.5 && p.v < 5);
   const slopes = batterySlopes(batt, slopeWindowMs);
+  const cur = byTime(cleanCurrent(currentPts));
   const merged = [
     ...src.map((p) => ({ t: p.t, k: 's', v: p.v })),
     ...batt.map((p, i) => ({ t: p.t, k: 'b', v: p.v, sl: slopes[i] })),
   ].sort((a, b) => a.t - b.t || (a.k === 's' ? -1 : 1));
 
   const events = [];
-  let s = null, b = null, sl = 0;
+  let s = null, b = null, sl = 0, ma = null;
   for (const e of merged) {
-    if (e.k === 's') s = e.v; else { b = e.v; sl = e.sl; }
+    if (e.k === 's') s = e.v;
+    else {
+      b = e.v;
+      sl = e.sl;
+      const i = cur.get(e.t);
+      ma = i == null ? null : i * 1000;
+    }
     if (s === null || b === null) continue;
-    events.push({ t: e.t, state: stateOf(s, b, sl, mode), src: s, bat: b, slope: sl, k: e.k });
+    const state = ma != null ? stateFromCurrent(ma, s, mode, deadbandMa) : stateOf(s, b, sl, mode);
+    events.push({ t: e.t, state, src: s, bat: b, slope: sl, ma, k: e.k });
   }
   return events;
 }
@@ -562,8 +676,13 @@ export function stateTimeline(srcPts, batPts, mode, { slopeWindowMs } = {}) {
  * Average rates are regressions per continuous state segment, weighted by
  * segment duration (segments < 10 min or with < 3 points are ignored).
  */
-export function energyAnalysis(srcPts, batPts, { mode = 'solar', bat, gapMs = THRESHOLDS.power.gapMs, slopeWindowMs, minSegmentMs = 10 * MIN } = {}) {
-  const events = stateTimeline(srcPts, batPts, mode, { slopeWindowMs });
+export function energyAnalysis(
+  srcPts,
+  batPts,
+  { mode = 'solar', bat, gapMs = THRESHOLDS.power.gapMs, slopeWindowMs, minSegmentMs = 10 * MIN, batteryCurrentPts = [], solarCurrentPts = [] } = {}
+) {
+  const deadbandMa = bat?.deadbandMa ?? 5;
+  const events = stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts: batteryCurrentPts, deadbandMa });
   const totals = { battery: 0, charging: 0, full: 0 };
   if (!events.length) {
     return { mode, state: null, stateSinceMs: null, stateSinceAtLeast: false, totals: { ...totals, source: 0, covered: 0 }, shares: null, discharge: null, charge: null, transitions: 0 };
@@ -636,6 +755,51 @@ export function energyAnalysis(srcPts, batPts, { mode = 'solar', bat, gapMs = TH
       }
     : c ? { rateMvH: round(c.rateMvH, 1), ratePercentH: round(mvhToPctH(c.rateMvH, bat), 2), fullChargeHours: null, sampledMs: c.sampledMs, segments: c.segments } : null;
 
+  // Measured currents (INA219): average charge / discharge current, weighted by time
+  const avgCurrent = (sign) => {
+    let acc = 0, w = 0, accMw = 0;
+    for (let i = 1; i < events.length; i++) {
+      const a = events[i - 1], dt = events[i].t - a.t;
+      if (a.k !== 'b' || a.ma == null || dt <= 0 || dt > gapMs) continue;
+      if (sign > 0 ? a.ma > deadbandMa : a.ma < -deadbandMa) { acc += a.ma * dt; accMw += a.ma * a.bat * dt; w += dt; }
+    }
+    return w ? { currentMa: acc / w, powerMw: accMw / w, sampledMs: w } : null;
+  };
+  const dI = avgCurrent(-1);
+  const cI = avgCurrent(1);
+  const cap = bat.capacityMah;
+  const merge = (base, m, hoursKey) => {
+    if (!m) return base;
+    const out = { ...(base || {}), currentMa: round(m.currentMa, 1), powerMw: round(m.powerMw, 0), currentSampledMs: m.sampledMs, method: 'current' };
+    // With a rated capacity, autonomy / full recharge come from the measured current
+    if (cap) out[hoursKey] = round(cap / Math.abs(m.currentMa), 1);
+    return out;
+  };
+  const dischargeOut = merge(discharge, dI, 'autonomyHours');
+  const chargeOut = merge(charge, cI, 'fullChargeHours');
+
+  // Energy over the range: solar harvested, battery in / out, station consumption
+  let energy = null;
+  if (cleanCurrent(batteryCurrentPts).length > 1) {
+    const b = integrateCurrent(batteryCurrentPts, batPts, gapMs);
+    const sol = cleanCurrent(solarCurrentPts).length > 1 ? integrateCurrent(solarCurrentPts, srcPts, gapMs, { abs: true }) : null;
+    // Whatever the panel delivered and did not go into the battery, plus what the battery gave,
+    // was used by the station (the CN3065 is linear, so this includes the charger's losses).
+    const loadWh = sol ? sol.inWh - b.inWh + b.outWh : null;
+    energy = {
+      solarWh: sol ? round(sol.inWh, 3) : null,
+      solarMah: sol ? round(sol.inMah, 1) : null,
+      batteryInMah: round(b.inMah, 1),
+      batteryOutMah: round(b.outMah, 1),
+      batteryInWh: round(b.inWh, 3),
+      batteryOutWh: round(b.outWh, 3),
+      batteryNetMah: round(b.inMah - b.outMah, 1),
+      loadWh: loadWh == null ? null : round(Math.max(0, loadWh), 3),
+      loadAvgMw: loadWh != null && b.hours > 0 ? round((Math.max(0, loadWh) / b.hours) * 1000, 0) : null,
+      hours: round(b.hours, 2),
+    };
+  }
+
   const source = totals.charging + totals.full;
   const covered = source + totals.battery;
   return {
@@ -647,8 +811,11 @@ export function energyAnalysis(srcPts, batPts, { mode = 'solar', bat, gapMs = TH
     sourceOn: last.src >= THRESHOLDS.flow.sourceOn[mode],
     totals: { ...totals, source, covered },
     shares: covered ? { battery: round(totals.battery / covered, 4), source: round(source / covered, 4) } : null,
-    discharge,
-    charge,
+    discharge: dischargeOut,
+    charge: chargeOut,
+    energy,
+    measured: last.ma != null, // current state comes from the INA219 current
+    batteryCurrentMa: last.ma == null ? null : round(last.ma, 1),
     transitions,
   };
 }
