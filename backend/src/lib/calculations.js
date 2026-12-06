@@ -506,6 +506,13 @@ export function powerInput(pts, mode = 'solar', now = Date.now(), gapMs = THRESH
   };
 }
 
+/** Current reading (INA219, amperes in) summarised in mA. */
+export function currentSummary(pts, now = Date.now()) {
+  const p = pts.filter((x) => Math.abs(x.v) <= 10).map((x) => ({ t: x.t, v: x.v * 1000 }));
+  const s = summarize(p, now);
+  return { unit: 'mA', value: round(s.current, 1), min: round(s.min, 1), max: round(s.max, 1), avg: round(s.avg, 1), time: s.time, stale: s.stale };
+}
+
 // ---------------------------------------------------------------------------
 // Power flow: source -> CN3065 -> ESP32 + battery
 // ---------------------------------------------------------------------------

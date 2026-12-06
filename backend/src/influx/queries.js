@@ -4,7 +4,16 @@
 // "GROUP BY time()" come from a closed list (RANGES) and field names from
 // FIELDS. The topic prefix comes from server configuration and is escaped.
 
-// Fields of the "mqtt_consumer" measurement (Telegraf + Tasmota) used in Grafana.
+// Optional field-name override from the environment: FIELD_<METRIC_IN_UPPER_SNAKE_CASE>,
+// e.g. FIELD_BATTERY_CURRENT="INA219-2_Current". Useful if Telegraf names the fields differently.
+const envField = (metric, fallback) => process.env[`FIELD_${metric.replace(/([A-Z])/g, '_$1').toUpperCase()}`] || fallback;
+
+// Fields of the "mqtt_consumer" measurement (Telegraf + Tasmota).
+// Power is measured by two INA219 modules (Tasmota JSON "INA219-1" / "INA219-2", flattened by
+// Telegraf as "INA219-1_Voltage" ...): INA219-1 on the solar panel output (before the CN3065),
+// INA219-2 on the battery (current > 0 while charging, < 0 while discharging).
+// legacyField: the old analog reading, used for periods before the INA219 upgrade so long ranges
+// keep their history.
 export const FIELDS = {
   temperature: { field: 'AM2301_Temperature', agg: 'mean', unit: '°C', label: 'Temperature' },
   humidity: { field: 'AM2301_Humidity', agg: 'mean', unit: '%', label: 'Humidity' },
@@ -12,8 +21,10 @@ export const FIELDS = {
   pressure: { field: 'BMP280_Pressure', agg: 'mean', unit: 'hPa', label: 'Pressure' },
   internalTemperature: { field: 'BMP280_Temperature', agg: 'mean', unit: '°C', label: 'Internal temperature' },
   illuminance: { field: 'BH1750_Illuminance', agg: 'mean', unit: 'lx', label: 'Illuminance' },
-  sourceVoltage: { field: 'ANALOG_Voltage1', agg: 'mean', unit: 'V', label: 'DC input' },
-  batteryVoltage: { field: 'ANALOG_Voltage2', agg: 'mean', unit: 'V', label: 'Battery' },
+  sourceVoltage: { field: envField('sourceVoltage', 'INA219-1_Voltage'), legacyField: 'ANALOG_Voltage1', agg: 'mean', unit: 'V', label: 'Solar voltage' },
+  solarCurrent: { field: envField('solarCurrent', 'INA219-1_Current'), agg: 'mean', unit: 'A', label: 'Solar current' },
+  batteryVoltage: { field: envField('batteryVoltage', 'INA219-2_Voltage'), legacyField: 'ANALOG_Voltage2', agg: 'mean', unit: 'V', label: 'Battery' },
+  batteryCurrent: { field: envField('batteryCurrent', 'INA219-2_Current'), agg: 'mean', unit: 'A', label: 'Battery current' },
   wifiSignal: { field: 'Wifi_Signal', agg: 'mean', unit: 'dBm', label: 'Wi-Fi signal' },
   loadAvg: { field: 'LoadAvg', agg: 'mean', unit: '%', label: 'CPU load' },
   uptime: { field: 'UptimeSec', agg: 'last', unit: 's', label: 'Uptime' },
@@ -35,6 +46,24 @@ export const RANGES = {
 
 export const DEFAULT_RANGE = '24h';
 
+export const LEGACY_SUFFIX = '__legacy';
+
+/**
+ * Merges the legacy (analog) columns into the main series: a legacy point is used only for
+ * buckets that have no reading from the new sensor.
+ */
+export function mergeLegacy(series, metrics = METRIC_KEYS) {
+  for (const m of metrics) {
+    const old = series[m + LEGACY_SUFFIX];
+    if (!old) continue;
+    const cur = series[m] || [];
+    const have = new Set(cur.map((p) => p.t));
+    series[m] = [...cur, ...old.filter((p) => !have.has(p.t))].sort((a, b) => a.t - b.t);
+    delete series[m + LEGACY_SUFFIX];
+  }
+  return series;
+}
+
 const quoteIdent = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
@@ -53,9 +82,15 @@ export const topicFilter = (prefix) => `"topic" =~ /^${escapeRegex(prefix)}/`;
 export function buildSeriesQuery({ measurement, topicPrefix, rangeKey, metrics = METRIC_KEYS }) {
   const range = RANGES[rangeKey];
   if (!range) throw new Error(`invalid range: ${rangeKey}`);
+  const legacy = process.env.LEGACY_ANALOG_FIELDS !== 'false';
   const select = metrics
     .filter((m) => FIELDS[m])
-    .map((m) => `${FIELDS[m].agg}(${quoteIdent(FIELDS[m].field)}) AS ${quoteIdent(m)}`)
+    .flatMap((m) => {
+      const f = FIELDS[m];
+      const cols = [`${f.agg}(${quoteIdent(f.field)}) AS ${quoteIdent(m)}`];
+      if (legacy && f.legacyField) cols.push(`${f.agg}(${quoteIdent(f.legacyField)}) AS ${quoteIdent(m + LEGACY_SUFFIX)}`);
+      return cols;
+    })
     .join(', ');
   if (!select) throw new Error('no valid metric');
   return (
