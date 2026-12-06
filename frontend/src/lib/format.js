@@ -56,3 +56,25 @@ export function uptimeParts(sec) {
   const first = parts.findIndex(([n]) => n > 0);
   return parts.slice(Math.min(first === -1 ? 2 : first, 2));
 }
+
+/** Power in mW -> "290 mW" or "1.24 W". */
+export function fmtPower(mw, signed = false) {
+  if (mw == null || !Number.isFinite(mw)) return '--';
+  const sign = signed ? (mw > 0 ? '+' : mw < 0 ? '−' : '') : mw < 0 ? '−' : '';
+  const a = Math.abs(mw);
+  return a >= 1000 ? `${sign}${fmtNum(a / 1000, 2)} W` : `${sign}${fmtNum(a, 0)} mW`;
+}
+
+/** Current in mA -> "+111 mA" / "−74 mA" (signed) or "1.20 A". */
+export function fmtCurrent(ma, signed = true) {
+  if (ma == null || !Number.isFinite(ma)) return '--';
+  const sign = signed ? (ma > 0 ? '+' : ma < 0 ? '−' : '') : '';
+  const a = Math.abs(ma);
+  return a >= 1000 ? `${sign}${fmtNum(a / 1000, 2)} A` : `${sign}${fmtNum(a, 0)} mA`;
+}
+
+/** Energy in Wh -> "45 mWh" or "7.59 Wh". */
+export function fmtEnergy(wh) {
+  if (wh == null || !Number.isFinite(wh)) return '--';
+  return Math.abs(wh) < 1 ? `${fmtNum(wh * 1000, 0)} mWh` : `${fmtNum(wh, 2)} Wh`;
+}

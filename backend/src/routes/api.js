@@ -124,6 +124,9 @@ export function createApiRouter({ config, repo, cache, weather }) {
         const ctx = ctxFor('3h', mode);
         const metrics = Object.fromEntries(METRIC_KEYS.map((m) => [m, DERIVE[m](s[m], ctx)]));
         metrics.dewPoint = calc.dewPoint(s.dewPoint, s.temperature, s.humidity, metrics.pressure, ctx.now);
+        // INA219: battery and solar analyses use the measured currents
+        metrics.batteryVoltage = calc.battery(s.batteryVoltage, bat, ctx.now, s.batteryCurrent);
+        metrics.sourceVoltage = calc.powerInput(s.sourceVoltage, mode, ctx.now, ctx.gapMs, s.solarCurrent);
 
         // Local outlook. Clear-sky light reference learned from the last 7 days (cached 30 min).
         let luxRef = null;
@@ -134,7 +137,19 @@ export function createApiRouter({ config, repo, cache, weather }) {
           /* outlook still works without the light reference */
         }
         const outlook = nowcast({ s, luxRef, dew: metrics.dewPoint, pressure: metrics.pressure }, ctx.now);
-        const flow = calc.energyAnalysis(s.sourceVoltage, s.batteryVoltage, { mode, bat, gapMs: ctx.gapMs, slopeWindowMs: ctx.slopeWindowMs });
+        const flow = calc.energyAnalysis(s.sourceVoltage, s.batteryVoltage, {
+          mode,
+          bat,
+          gapMs: ctx.gapMs,
+          slopeWindowMs: ctx.slopeWindowMs,
+          batteryCurrentPts: s.batteryCurrent,
+          solarCurrentPts: s.solarCurrent,
+        });
+        // Station consumption right now: solar power minus what goes into the battery
+        // (battery power is positive while charging, negative while discharging)
+        const solarMw = metrics.sourceVoltage.powerMw;
+        const batteryMw = metrics.batteryVoltage.powerMw;
+        const loadMw = batteryMw == null ? null : Math.max(0, (solarMw ?? 0) - batteryMw);
         const lastTimes = METRIC_KEYS.map((m) => metrics[m].time).filter(Boolean);
         const lastUpdate = lastTimes.length ? Math.max(...lastTimes) : null;
         return {
@@ -158,6 +173,11 @@ export function createApiRouter({ config, repo, cache, weather }) {
             since: flow.stateSince ?? null,
             durationMs: flow.stateSinceMs,
             atLeast: flow.stateSinceAtLeast,
+            measured: flow.measured ?? false, // state from the INA219 battery current
+            batteryCurrentMa: metrics.batteryVoltage.currentMa,
+            batteryPowerMw: batteryMw,
+            solarPowerMw: solarMw,
+            loadMw,
           },
         };
       });
@@ -183,6 +203,19 @@ export function createApiRouter({ config, repo, cache, weather }) {
             summary: { current: sum.current, min: sum.min, max: sum.max, avg: sum.avg, time: sum.time, count: sum.count },
             points: toPairs(downsample(s[m], maxPoints)),
           };
+          if (m === 'batteryCurrent') {
+            series.batteryCurrentMa = { unit: 'mA', label: 'Battery current', points: toPairs(downsample(s[m], maxPoints).map((p) => ({ t: p.t, v: p.v * 1000 })), 1) };
+          }
+          if (m === 'solarCurrent' && s.sourceVoltage) {
+            const v = new Map(s.sourceVoltage.map((p) => [p.t, p.v]));
+            const pw = s[m].filter((p) => v.has(p.t)).map((p) => ({ t: p.t, v: Math.abs(p.v) * v.get(p.t) * 1000 }));
+            series.solarPowerMw = { unit: 'mW', label: 'Solar power', points: toPairs(downsample(pw, maxPoints), 0) };
+          }
+          if (m === 'batteryCurrent' && s.batteryVoltage) {
+            const v = new Map(s.batteryVoltage.map((p) => [p.t, p.v]));
+            const pw = s[m].filter((p) => v.has(p.t)).map((p) => ({ t: p.t, v: p.v * v.get(p.t) * 1000 }));
+            series.batteryPowerMw = { unit: 'mW', label: 'Battery power', points: toPairs(downsample(pw, maxPoints), 0) };
+          }
           if (m === 'batteryVoltage') {
             series.batteryPercent = {
               unit: '%',
@@ -225,16 +258,23 @@ export function createApiRouter({ config, repo, cache, weather }) {
       const rangeKey = parseRange(req.query.range);
       const mode = parseMode(req.query.mode, config.station.powerMode);
       return cache.wrap(`energy:${rangeKey}:${mode}`, config.cache.historyTtlMs, async () => {
-        const s = await repo.series(rangeKey, ['sourceVoltage', 'batteryVoltage']);
+        const s = await repo.series(rangeKey, ['sourceVoltage', 'batteryVoltage', 'solarCurrent', 'batteryCurrent']);
         const ctx = ctxFor(rangeKey, mode);
-        const analysis = calc.energyAnalysis(s.sourceVoltage, s.batteryVoltage, { mode, bat, gapMs: ctx.gapMs, slopeWindowMs: ctx.slopeWindowMs });
+        const analysis = calc.energyAnalysis(s.sourceVoltage, s.batteryVoltage, {
+          mode,
+          bat,
+          gapMs: ctx.gapMs,
+          slopeWindowMs: ctx.slopeWindowMs,
+          batteryCurrentPts: s.batteryCurrent,
+          solarCurrentPts: s.solarCurrent,
+        });
         return {
           range: rangeKey,
           mode,
           rangeMs: RANGES[rangeKey].ms,
           ...analysis,
-          power: calc.powerInput(s.sourceVoltage, mode, ctx.now, ctx.gapMs),
-          battery: calc.battery(s.batteryVoltage, bat, ctx.now),
+          power: calc.powerInput(s.sourceVoltage, mode, ctx.now, ctx.gapMs, s.solarCurrent),
+          battery: calc.battery(s.batteryVoltage, bat, ctx.now, s.batteryCurrent),
         };
       });
     })

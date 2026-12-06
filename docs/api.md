@@ -393,3 +393,37 @@ Wind speeds are in km/h, `pop` is the probability of precipitation in %, `foreca
 - `cloudCover`: % estimated from the light sensor (daytime only, null at night or twilight). `isDay`: null when there is no light history yet.
 - `factors`: each rule that fired, sorted by weight; `effect` says whether it raises or lowers the chance of rain.
 - Local estimate from the station's sensors, not a scientific forecast.
+
+### INA219 fields (battery and solar)
+
+`metrics.batteryVoltage` in `/api/snapshot` (and `battery` in `/api/energy`) adds:
+
+```json
+{ "state": "discharging", "currentMa": -73.8, "powerMw": -290, "measured": true, "capacityMah": 2000,
+  "toEmpty": { "hours": 20.86, "at": 1700075100000, "method": "current", "currentMa": -73.8 } }
+```
+
+- `state`: `charging` / `discharging` / `idle` from the INA219-2 current (deadband `BAT_CURRENT_DEADBAND_MA`, default 5 mA); `null` without current data, in which case `trend` falls back to the voltage slope.
+- `toEmpty.method` / `toFull.method`: `current` (needs `BAT_CAPACITY_MAH`) or `voltage`.
+
+`metrics.sourceVoltage` (and `power` in `/api/energy`) adds `currentMa`, `powerMw`, `peakPowerMw`, `peakPowerAt`, `energyWh` (harvested over the window) and `chargeMah`.
+
+`flow` in `/api/snapshot` adds `measured`, `batteryCurrentMa`, `batteryPowerMw`, `solarPowerMw` and `loadMw` (station consumption now = solar power − battery power).
+
+`/api/energy` adds:
+
+```json
+{
+  "measured": true,
+  "batteryCurrentMa": -73.8,
+  "discharge": { "currentMa": -75, "powerMw": -295, "autonomyHours": 26.7, "method": "current", "rateMvH": -27.8 },
+  "charge": { "currentMa": 110.9, "powerMw": 435, "fullChargeHours": 18, "method": "current", "rateMvH": 81.9 },
+  "energy": {
+    "solarWh": 7.585, "solarMah": 1256.6,
+    "batteryInMah": 555.2, "batteryOutMah": 1078.5, "batteryInWh": 2.179, "batteryOutWh": 4.237, "batteryNetMah": -523.3,
+    "loadWh": 9.643, "loadAvgMw": 403, "hours": 23.92
+  }
+}
+```
+
+`/api/history` derives `batteryCurrentMa`, `batteryPowerMw` (when `batteryCurrent` is requested) and `solarPowerMw` (when `solarCurrent` and `sourceVoltage` are requested).

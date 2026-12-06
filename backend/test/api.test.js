@@ -35,6 +35,8 @@ test('endpoints (MOCK_DATA)', async () => {
     assert.equal(snap.body.metrics.deepSleep.value, 300);
     assert.ok(snap.body.metrics.dewPoint.value !== null && snap.body.metrics.dewPoint.spread >= 0);
     assert.ok(snap.body.outlook && typeof snap.body.outlook.chance['3h'] === 'number');
+    assert.equal(snap.body.flow.measured, true); // demo data carries INA219 currents
+    assert.ok(typeof snap.body.metrics.batteryVoltage.currentMa === 'number');
     assert.ok(['online', 'sleeping', 'offline'].includes(snap.body.status));
     assert.ok(['battery', 'charging', 'full'].includes(snap.body.flow.state));
 

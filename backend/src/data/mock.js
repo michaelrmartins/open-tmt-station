@@ -34,6 +34,16 @@ function sample(t) {
   })();
   const batteryVoltage = charge + noise(t, 6) * 0.004;
 
+  // INA219 currents (A). Battery: + charging, - discharging. ESP32 draws about 75 mA at 3.9 V.
+  const loadA = 0.075 + noise(t, 10) * 0.01;
+  const batteryCurrent = (() => {
+    if (hour >= 8 && hour < 13) return 0.11 + noise(t, 11) * 0.02; // charging
+    if (hour >= 13 && hour < 17.5) return 0.001 + noise(t, 11) * 0.004; // full: charger done, idle
+    return -loadA; // night: battery feeds the ESP32
+  })();
+  // Panel current: covers the load plus the charge current through the linear CN3065 (input current = output current)
+  const solarCurrent = sourceVoltage >= 4.3 ? Math.max(0, batteryCurrent) + loadA : 0;
+
   return {
     temperature,
     humidity,
@@ -43,6 +53,8 @@ function sample(t) {
     illuminance,
     sourceVoltage,
     batteryVoltage,
+    solarCurrent,
+    batteryCurrent,
     wifiSignal: -61 + noise(t, 8) * 8,
     loadAvg: 18 + Math.abs(noise(t, 9)) * 30,
     deepSleep: 300,

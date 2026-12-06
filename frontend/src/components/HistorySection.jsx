@@ -12,7 +12,9 @@ const TABS = [
   { value: 'illuminance', label: 'Light', tone: 'butter', unit: 'lx', digits: 0 },
   { value: 'batteryPercent', label: 'Battery', tone: 'sage', unit: '%', digits: 0, domain: [0, 100], reference: { value: 20, label: 'Low' } },
   { value: 'batteryVoltage', label: 'Battery voltage', tone: 'sage', unit: 'V', digits: 3 },
-  { value: 'sourceVoltage', label: 'DC input', tone: 'apricot', unit: 'V', digits: 2 },
+  { value: 'batteryCurrentMa', label: 'Battery current', tone: 'sage', unit: 'mA', digits: 0, reference: { value: 0, label: 'Charging above, discharging below' } },
+  { value: 'sourceVoltage', label: 'Solar voltage', tone: 'apricot', unit: 'V', digits: 2 },
+  { value: 'solarPowerMw', label: 'Solar power', tone: 'apricot', unit: 'mW', digits: 0 },
   { value: 'internalTemperature', label: 'Enclosure', tone: 'coral', unit: '°C', digits: 1 },
 ];
 
