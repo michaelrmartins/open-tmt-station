@@ -82,8 +82,9 @@ test('energy analysis: states from current, averages, energy and station load', 
   assert.equal(e.measured, true);
   assert.equal(e.state, 'charging');
   assert.ok(Math.abs(e.totals.battery - 120 * MIN) <= 2 * MIN);
-  assert.ok(Math.abs(e.discharge.currentMa + 80) < 0.5);
-  assert.ok(Math.abs(e.charge.currentMa - 120) < 0.5);
+  // the 4 min moving mean softens the step between the two phases by a couple of mA
+  assert.ok(Math.abs(e.discharge.currentMa + 80) < 3);
+  assert.ok(Math.abs(e.charge.currentMa - 120) < 3);
   assert.ok(Math.abs(e.discharge.autonomyHours - 1000 / 80) < 0.1);
   assert.ok(Math.abs(e.energy.batteryOutMah - 160) < 2);
   assert.ok(Math.abs(e.energy.batteryInMah - 240) < 2);
@@ -107,4 +108,37 @@ test('query reads INA219 fields with the analog fields as fallback', () => {
   const s = mergeLegacy({ sourceVoltage: [{ t: 3, v: 5 }], sourceVoltage__legacy: [{ t: 1, v: 4 }, { t: 3, v: 9 }] }, ['sourceVoltage']);
   assert.deepEqual(s.sourceVoltage, [{ t: 1, v: 4 }, { t: 3, v: 5 }]);
   assert.equal(s.sourceVoltage__legacy, undefined);
+});
+
+test('end-of-charge float (a few mA up and down) stays idle, not charging / discharging', () => {
+  const vals = [-6, 6, -6, 9, -4, 7, -9, 5, -6, 8, -3, 6]; // mA, one per minute
+  const pts = vals.map((v, i) => ({ t: now - (vals.length - 1 - i) * MIN, v: v / 1000 }));
+  const states = [...c.currentStates(pts).values()].map((x) => x.state);
+  assert.ok(states.every((st) => st === 'idle'), states.join(','));
+  const b = c.battery(flat(4.18, vals.length - 1), { ...BAT, deadbandMa: 12, hysteresisMa: 3 }, now, pts);
+  assert.equal(b.state, 'idle');
+  // and the power flow agrees: panel present + idle battery = full
+  const e = c.energyAnalysis(flat(6.4, vals.length - 1), flat(4.18, vals.length - 1), { mode: 'solar', bat: { ...BAT, deadbandMa: 12, hysteresisMa: 3 }, batteryCurrentPts: pts });
+  assert.equal(e.state, 'full');
+});
+
+test('hysteresis: charging continues while the current tapers just under the threshold', () => {
+  // a charge tapering 20 -> 10 mA: enters charging above 12, stays until it drops below 9
+  const vals = [20, 20, 20, 20, 15, 13, 11, 10, 10, 10, 10, 10, 6, 6, 6, 6, 6];
+  const pts = vals.map((v, i) => ({ t: now - (vals.length - 1 - i) * MIN, v: v / 1000 }));
+  const st = [...c.currentStates(pts, { smoothMs: 1 }).values()].map((x) => x.state); // no smoothing: test the thresholds
+  assert.equal(st[0], 'charging');
+  assert.equal(st[7], 'charging'); // 10 mA: inside the deadband but above 12 - 3
+  assert.equal(st.at(-1), 'idle'); // 6 mA: below 9, charging has ended
+  // without hysteresis it would already be idle at 11 mA
+  const noHyst = [...c.currentStates(pts, { smoothMs: 1, hysteresisMa: 0 }).values()].map((x) => x.state);
+  assert.equal(noHyst[6], 'idle');
+});
+
+test('real discharge is still detected immediately', () => {
+  const vals = [2, -3, 1, -80, -82, -79, -81];
+  const pts = vals.map((v, i) => ({ t: now - (vals.length - 1 - i) * MIN, v: v / 1000 }));
+  const st = [...c.currentStates(pts).values()].map((x) => x.state);
+  assert.equal(st.at(-1), 'discharging');
+  assert.equal(st[2], 'idle');
 });
