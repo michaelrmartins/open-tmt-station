@@ -412,8 +412,37 @@ function latestCurrentMa(pts, refTime, windowMs = 4 * MIN) {
   const win = lastWindow(p, windowMs);
   return (win.reduce((a, x) => a + x.v, 0) / win.length) * 1000;
 }
-/** Battery state from its current (mA): > deadband charging, < -deadband discharging, else idle. */
-export const currentState = (ma, deadband = 5) => (ma > deadband ? 'charging' : ma < -deadband ? 'discharging' : 'idle');
+/** Battery state from a single current value (mA): > deadband charging, < -deadband discharging, else idle. */
+export const currentState = (ma, deadband = 12) => (ma > deadband ? 'charging' : ma < -deadband ? 'discharging' : 'idle');
+
+/**
+ * Charge states along the battery current series, robust to the charger's end-of-charge
+ * "float" (small +/- swings of a few mA with the battery full):
+ *  - the current is smoothed with a moving mean over smoothMs;
+ *  - deadband: within +/- deadbandMa the battery is idle (neither charging nor discharging);
+ *  - hysteresis: entering charging needs > +deadbandMa, but it only stops once the current drops
+ *    below +(deadbandMa - hysteresisMa) (same on the discharge side), so a current hovering at
+ *    the threshold does not flip the state back and forth.
+ * Returns Map(t -> { ma: smoothed mA, state: 'charging' | 'discharging' | 'idle' }).
+ * Used by both the battery card and the power-flow timeline, so they always agree.
+ */
+export function currentStates(currentPts, { deadbandMa = 12, hysteresisMa = 3, smoothMs = 4 * MIN } = {}) {
+  const p = cleanCurrent(currentPts);
+  const out = new Map();
+  const exitMa = Math.max(0, deadbandMa - hysteresisMa);
+  let j = 0, sum = 0, state = 'idle';
+  for (let i = 0; i < p.length; i++) {
+    sum += p[i].v;
+    while (p[i].t - p[j].t >= smoothMs) { sum -= p[j].v; j++; } // window (t - smoothMs, t]
+    const ma = (sum / (i - j + 1)) * 1000;
+    if (state === 'charging') state = ma > exitMa ? 'charging' : ma < -deadbandMa ? 'discharging' : 'idle';
+    else if (state === 'discharging') state = ma < -exitMa ? 'discharging' : ma > deadbandMa ? 'charging' : 'idle';
+    else state = ma > deadbandMa ? 'charging' : ma < -deadbandMa ? 'discharging' : 'idle';
+    out.set(p[i].t, { ma, state });
+  }
+  return out;
+}
+const currentOpts = (bat) => ({ deadbandMa: bat?.deadbandMa ?? 12, hysteresisMa: bat?.hysteresisMa ?? 3 });
 
 /**
  * Integrates current (and power, with the paired voltage) over time.
@@ -461,12 +490,14 @@ export function battery(pts, bat, now = Date.now(), currentPts = []) {
   const voltage = s.current;
   const percent = batteryPercent(voltage, bat);
   const rate = windowRate(p, cfg.rateWindowMs, { scale: 1000 });
-  const deadband = bat.deadbandMa ?? 5;
-
-  // Measured current (INA219-2): positive = charging, negative = discharging
-  const currentMa = latestCurrentMa(currentPts, s.time);
+  // Measured current (INA219-2): positive = charging, negative = discharging.
+  // Smoothed, with deadband and hysteresis (same rules as the power-flow timeline).
+  const cs = currentStates(currentPts, currentOpts(bat));
+  const lastC = cleanCurrent(currentPts).at(-1);
+  const fresh = lastC && Math.abs(s.time - lastC.t) <= 15 * MIN ? cs.get(lastC.t) : null;
+  const currentMa = fresh ? fresh.ma : null;
   const measured = currentMa != null;
-  const state = measured ? currentState(currentMa, deadband) : null;
+  const state = measured ? fresh.state : null;
   const trend = measured ? (state === 'charging' ? 'up' : state === 'discharging' ? 'down' : 'flat') : trendOf(rate, cfg.rateThreshold);
   const cap = (hours) => hours / 24 > cfg.etaMaxDays;
 
@@ -627,7 +658,7 @@ export function batterySlopes(batPts, windowMs = THRESHOLDS.flow.slopeWindowMs) 
  * State from the measured battery current (mA): charging above the deadband, on battery below
  * minus the deadband; idle means the charger is done ("full") if the source is present.
  */
-export function stateFromCurrent(ma, src, mode, deadband = 5) {
+export function stateFromCurrent(ma, src, mode, deadband = 12) {
   if (ma > deadband) return 'charging';
   if (ma < -deadband) return 'battery';
   return src >= THRESHOLDS.flow.sourceOn[mode] ? 'full' : 'battery';
@@ -639,29 +670,34 @@ export function stateFromCurrent(ma, src, mode, deadband = 5) {
  * voltage-slope rules (old analog data).
  * Returns ordered events { t, state, src, bat, ma }.
  */
-export function stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts = [], deadbandMa = 5 } = {}) {
+export function stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts = [], deadbandMa = 12, hysteresisMa = 3 } = {}) {
   const src = srcPts.filter((p) => p.v >= 0 && p.v < 15);
   const batt = batPts.filter((p) => p.v > 2.5 && p.v < 5);
   const slopes = batterySlopes(batt, slopeWindowMs);
-  const cur = byTime(cleanCurrent(currentPts));
+  const cur = currentStates(currentPts, { deadbandMa, hysteresisMa });
   const merged = [
     ...src.map((p) => ({ t: p.t, k: 's', v: p.v })),
     ...batt.map((p, i) => ({ t: p.t, k: 'b', v: p.v, sl: slopes[i] })),
   ].sort((a, b) => a.t - b.t || (a.k === 's' ? -1 : 1));
 
   const events = [];
-  let s = null, b = null, sl = 0, ma = null;
+  let s = null, b = null, sl = 0, ma = null, cstate = null;
   for (const e of merged) {
     if (e.k === 's') s = e.v;
     else {
       b = e.v;
       sl = e.sl;
-      const i = cur.get(e.t);
-      ma = i == null ? null : i * 1000;
+      const c = cur.get(e.t);
+      ma = c ? c.ma : null;
+      cstate = c ? c.state : null;
     }
     if (s === null || b === null) continue;
-    const state = ma != null ? stateFromCurrent(ma, s, mode, deadbandMa) : stateOf(s, b, sl, mode);
-    events.push({ t: e.t, state, src: s, bat: b, slope: sl, ma, k: e.k });
+    let state;
+    if (cstate === 'charging') state = 'charging';
+    else if (cstate === 'discharging') state = 'battery';
+    else if (cstate === 'idle') state = s >= THRESHOLDS.flow.sourceOn[mode] ? 'full' : 'battery';
+    else state = stateOf(s, b, sl, mode); // no current for this bucket (old analog data)
+    events.push({ t: e.t, state, src: s, bat: b, slope: sl, ma, cstate, k: e.k });
   }
   return events;
 }
@@ -681,8 +717,7 @@ export function energyAnalysis(
   batPts,
   { mode = 'solar', bat, gapMs = THRESHOLDS.power.gapMs, slopeWindowMs, minSegmentMs = 10 * MIN, batteryCurrentPts = [], solarCurrentPts = [] } = {}
 ) {
-  const deadbandMa = bat?.deadbandMa ?? 5;
-  const events = stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts: batteryCurrentPts, deadbandMa });
+  const events = stateTimeline(srcPts, batPts, mode, { slopeWindowMs, currentPts: batteryCurrentPts, ...currentOpts(bat) });
   const totals = { battery: 0, charging: 0, full: 0 };
   if (!events.length) {
     return { mode, state: null, stateSinceMs: null, stateSinceAtLeast: false, totals: { ...totals, source: 0, covered: 0 }, shares: null, discharge: null, charge: null, transitions: 0 };
@@ -761,7 +796,7 @@ export function energyAnalysis(
     for (let i = 1; i < events.length; i++) {
       const a = events[i - 1], dt = events[i].t - a.t;
       if (a.k !== 'b' || a.ma == null || dt <= 0 || dt > gapMs) continue;
-      if (sign > 0 ? a.ma > deadbandMa : a.ma < -deadbandMa) { acc += a.ma * dt; accMw += a.ma * a.bat * dt; w += dt; }
+      if (a.cstate === (sign > 0 ? 'charging' : 'discharging')) { acc += a.ma * dt; accMw += a.ma * a.bat * dt; w += dt; }
     }
     return w ? { currentMa: acc / w, powerMw: accMw / w, sampledMs: w } : null;
   };

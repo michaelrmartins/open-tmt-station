@@ -46,8 +46,11 @@ export const config = {
     // Optional: rated capacity in mAh. With it, time to empty / full and autonomy come from the
     // measured INA219 current instead of the voltage slope.
     capacityMah: num(process.env.BAT_CAPACITY_MAH, 0) || null,
-    // Battery current within +/- this (mA) counts as idle (neither charging nor discharging)
-    deadbandMa: num(process.env.BAT_CURRENT_DEADBAND_MA, 5),
+    // Battery current within +/- this (mA) counts as idle (neither charging nor discharging):
+    // absorbs the charger's end-of-charge "float" of a few mA either way
+    deadbandMa: num(process.env.BAT_CURRENT_DEADBAND_MA, 12),
+    // Hysteresis (mA): once charging, it only stops below deadband - hysteresis (same for discharging)
+    hysteresisMa: num(process.env.BAT_CURRENT_HYSTERESIS_MA, 3),
   },
 
   // External weather (OpenWeather). Fetched by a background scheduler, never per request.
